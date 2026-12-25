@@ -3,32 +3,45 @@ import streamlit as st
 import tensorflow as tf
 import numpy as np
 import json
-from PIL import Image
 import cv2
 import hashlib
+
+from PIL import Image
+from io import BytesIO
+from datetime import datetime
+
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+from reportlab.lib.utils import simpleSplit
 
 from gradcam_utils import make_gradcam_heatmap, overlay_gradcam
 
 
-# ==========================================
+# --------------------------------------------------
 # 1. PAGE CONFIGURATION
-# ==========================================
+# --------------------------------------------------
 
 st.set_page_config(
     page_title="Plant Disease Detection",
     page_icon="🌿",
     layout="wide"
 )
-# Initialize prediction history
+
+
+# --------------------------------------------------
+# 2. SESSION STATE
+# --------------------------------------------------
+
 if "prediction_history" not in st.session_state:
     st.session_state.prediction_history = []
 
 if "processed_images" not in st.session_state:
     st.session_state.processed_images = set()
 
-# ==========================================
-# 2. LOAD TRAINED MODEL
-# ==========================================
+
+# --------------------------------------------------
+# 3. LOAD TRAINED MODEL
+# --------------------------------------------------
 
 @st.cache_resource
 def load_model():
@@ -40,21 +53,22 @@ def load_model():
 model = load_model()
 
 
-# ==========================================
-# 3. LOAD CLASS INDICES
-# ==========================================
+# --------------------------------------------------
+# 4. LOAD CLASS LABELS
+# --------------------------------------------------
 
-with open("models/class_indices.json", "r") as f:
-    class_indices = json.load(f)
+with open("models/class_indices.json", "r") as file:
+    class_indices = json.load(file)
 
 class_names = {
-    value: key for key, value in class_indices.items()
+    int(value): key
+    for key, value in class_indices.items()
 }
 
 
-# ==========================================
-# 4. DISEASE INFORMATION DATABASE
-# ==========================================
+# --------------------------------------------------
+# 5. DISEASE INFORMATION
+# --------------------------------------------------
 
 disease_info = {
 
@@ -135,23 +149,129 @@ disease_info = {
 }
 
 
-# ==========================================
-# 5. MAIN APPLICATION INTERFACE
-# ==========================================
+# --------------------------------------------------
+# 6. PDF REPORT GENERATOR
+# --------------------------------------------------
+
+def generate_pdf_report(
+    disease_name,
+    confidence,
+    symptoms,
+    prevention
+):
+
+    buffer = BytesIO()
+
+    pdf = canvas.Canvas(
+        buffer,
+        pagesize=A4
+    )
+
+    width, height = A4
+
+    pdf.setTitle("Plant Disease Detection Report")
+
+    pdf.setFont("Helvetica-Bold", 20)
+
+    pdf.drawString(
+        50,
+        height - 60,
+        "Plant Disease Detection Report"
+    )
+
+    pdf.setFont("Helvetica", 11)
+
+    pdf.drawString(
+        50,
+        height - 100,
+        f"Generated: {datetime.now().strftime('%d-%m-%Y %H:%M')}"
+    )
+
+    pdf.setFont("Helvetica-Bold", 14)
+
+    pdf.drawString(
+        50,
+        height - 145,
+        "Prediction Results"
+    )
+
+    pdf.setFont("Helvetica", 11)
+
+    pdf.drawString(
+        50,
+        height - 175,
+        f"Disease: {disease_name}"
+    )
+
+    pdf.drawString(
+        50,
+        height - 200,
+        f"Confidence: {confidence * 100:.2f}%"
+    )
+
+    pdf.setFont("Helvetica-Bold", 14)
+
+    pdf.drawString(
+        50,
+        height - 250,
+        "Symptoms"
+    )
+
+    pdf.setFont("Helvetica", 11)
+
+    y = height - 275
+
+    for line in simpleSplit(symptoms, "Helvetica", 11, width - 100):
+        pdf.drawString(50, y, line)
+        y -= 18
+
+    y -= 25
+
+    pdf.setFont("Helvetica-Bold", 14)
+
+    pdf.drawString(
+        50,
+        y,
+        "Prevention and Care"
+    )
+
+    y -= 25
+
+    pdf.setFont("Helvetica", 11)
+
+    for line in simpleSplit(prevention, "Helvetica", 11, width - 100):
+        if y < 60:
+            pdf.showPage()
+            y = height - 60
+            pdf.setFont("Helvetica", 11)
+
+        pdf.drawString(50, y, line)
+        y -= 18
+
+    pdf.save()
+
+    buffer.seek(0)
+
+    return buffer
+
+
+# --------------------------------------------------
+# 7. MAIN APPLICATION INTERFACE
+# --------------------------------------------------
 
 st.title("🌿 Plant Disease Detection System")
 
 st.write(
-    "Upload a plant leaf image to identify its possible disease "
-    "using Deep Learning."
+    "Upload a plant leaf image to identify its possible "
+    "disease using Deep Learning."
 )
 
 st.markdown("---")
 
 
-# ==========================================
-# 6. IMAGE UPLOAD
-# ==========================================
+# --------------------------------------------------
+# 8. IMAGE UPLOAD
+# --------------------------------------------------
 
 uploaded_file = st.file_uploader(
     "📤 Upload a Plant Leaf Image",
@@ -168,6 +288,7 @@ if uploaded_file is not None:
     col1, col2 = st.columns(2)
 
     with col1:
+
         st.subheader("🌱 Uploaded Leaf Image")
 
         st.image(
@@ -176,9 +297,9 @@ if uploaded_file is not None:
         )
 
 
-    # ======================================
-    # 7. IMAGE PREPROCESSING
-    # ======================================
+    # --------------------------------------------------
+    # 9. IMAGE PREPROCESSING
+    # --------------------------------------------------
 
     resized_image = image.resize((224, 224))
 
@@ -193,9 +314,9 @@ if uploaded_file is not None:
     )
 
 
-    # ======================================
-    # 8. MODEL PREDICTION
-    # ======================================
+    # --------------------------------------------------
+    # 10. DISEASE PREDICTION
+    # --------------------------------------------------
 
     with st.spinner("Analyzing plant leaf..."):
 
@@ -214,26 +335,33 @@ if uploaded_file is not None:
 
         disease_name = class_names[predicted_class]
 
-        # Create a unique ID for the uploaded image
-image_hash = hashlib.md5(
-    image_array.tobytes()
-).hexdigest()
 
-# Save prediction only once per image
-if image_hash not in st.session_state.processed_images:
+    # --------------------------------------------------
+    # 11. PREDICTION HISTORY RECORDING
+    # --------------------------------------------------
 
-    st.session_state.prediction_history.append({
-        "Image": uploaded_file.name,
-        "Disease": disease_name,
-        "Confidence": f"{confidence * 100:.2f}%"
-    })
+    image_hash = hashlib.md5(
+        uploaded_file.getvalue()
+    ).hexdigest()
 
-    st.session_state.processed_images.add(image_hash)
+    if image_hash not in st.session_state.processed_images:
+
+        st.session_state.prediction_history.append({
+
+            "Image": uploaded_file.name,
+
+            "Disease": disease_name,
+
+            "Confidence": f"{confidence * 100:.2f}%"
+
+        })
+
+        st.session_state.processed_images.add(image_hash)
 
 
-    # ======================================
-    # 9. PREDICTION RESULT
-    # ======================================
+    # --------------------------------------------------
+    # 12. DISPLAY PREDICTION
+    # --------------------------------------------------
 
     with col2:
 
@@ -251,14 +379,15 @@ if image_hash not in st.session_state.processed_images:
         st.progress(confidence)
 
 
-    # ======================================
-    # 10. DISEASE INFORMATION
-    # ======================================
+    # --------------------------------------------------
+    # 13. DISEASE INFORMATION
+    # --------------------------------------------------
 
     info = disease_info.get(
         disease_name,
         {
             "symptoms": "The model detected this disease category.",
+
             "prevention": "Inspect the plant regularly, remove severely affected leaves, and maintain good growing conditions."
         }
     )
@@ -267,25 +396,40 @@ if image_hash not in st.session_state.processed_images:
 
     st.subheader("🔍 Disease Information")
 
-    st.write(
-        "**Disease Name:**",
-        disease_name
-    )
+    st.write("**Disease Name:**", disease_name)
 
-    st.write(
-        "**Symptoms:**",
-        info["symptoms"]
-    )
+    st.write("**Symptoms:**", info["symptoms"])
 
-    st.write(
-        "**Prevention and Care:**",
+    st.write("**Prevention and Care:**", info["prevention"])
+
+
+    # --------------------------------------------------
+    # 14. DOWNLOAD PDF REPORT
+    # --------------------------------------------------
+
+    pdf_report = generate_pdf_report(
+        disease_name,
+        confidence,
+        info["symptoms"],
         info["prevention"]
     )
 
+    st.download_button(
 
-    # ======================================
-    # 11. GRAD-CAM EXPLAINABILITY
-    # ======================================
+        label="📄 Download Disease Report (PDF)",
+
+        data=pdf_report,
+
+        file_name="plant_disease_report.pdf",
+
+        mime="application/pdf"
+
+    )
+
+
+    # --------------------------------------------------
+    # 15. GRAD-CAM EXPLAINABILITY
+    # --------------------------------------------------
 
     st.markdown("---")
 
@@ -343,9 +487,9 @@ if image_hash not in st.session_state.processed_images:
         )
 
 
-    # ======================================
-    # 12. DISCLAIMER
-    # ======================================
+    # --------------------------------------------------
+    # 16. DISCLAIMER
+    # --------------------------------------------------
 
     st.markdown("---")
 
@@ -363,18 +507,12 @@ else:
     )
 
 
-# ==========================================
-# 13. FOOTER
-# ==========================================
+# --------------------------------------------------
+# 17. PREDICTION HISTORY
+# --------------------------------------------------
 
 st.markdown("---")
 
-st.caption(
-    "Plant Disease Detection System | "
-    "Powered by TensorFlow, MobileNetV2 and Streamlit"
-)
-# Prediction History
-st.markdown("---")
 st.header("📋 Prediction History")
 
 if st.session_state.prediction_history:
@@ -385,9 +523,27 @@ if st.session_state.prediction_history:
     )
 
     if st.button("🗑️ Clear Prediction History"):
+
         st.session_state.prediction_history = []
+
         st.session_state.processed_images = set()
+
         st.rerun()
 
 else:
-    st.info("No prediction history available yet.")
+
+    st.info(
+        "No prediction history available yet."
+    )
+
+
+# --------------------------------------------------
+# 18. FOOTER
+# --------------------------------------------------
+
+st.markdown("---")
+
+st.caption(
+    "Plant Disease Detection System | "
+    "Powered by TensorFlow, MobileNetV2 and Streamlit"
+)
