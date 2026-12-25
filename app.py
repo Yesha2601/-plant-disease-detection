@@ -5,6 +5,7 @@ import numpy as np
 import json
 from PIL import Image
 import cv2
+import hashlib
 
 from gradcam_utils import make_gradcam_heatmap, overlay_gradcam
 
@@ -18,7 +19,12 @@ st.set_page_config(
     page_icon="🌿",
     layout="wide"
 )
+# Initialize prediction history
+if "prediction_history" not in st.session_state:
+    st.session_state.prediction_history = []
 
+if "processed_images" not in st.session_state:
+    st.session_state.processed_images = set()
 
 # ==========================================
 # 2. LOAD TRAINED MODEL
@@ -208,6 +214,22 @@ if uploaded_file is not None:
 
         disease_name = class_names[predicted_class]
 
+        # Create a unique ID for the uploaded image
+image_hash = hashlib.md5(
+    image_array.tobytes()
+).hexdigest()
+
+# Save prediction only once per image
+if image_hash not in st.session_state.processed_images:
+
+    st.session_state.prediction_history.append({
+        "Image": uploaded_file.name,
+        "Disease": disease_name,
+        "Confidence": f"{confidence * 100:.2f}%"
+    })
+
+    st.session_state.processed_images.add(image_hash)
+
 
     # ======================================
     # 9. PREDICTION RESULT
@@ -351,3 +373,21 @@ st.caption(
     "Plant Disease Detection System | "
     "Powered by TensorFlow, MobileNetV2 and Streamlit"
 )
+# Prediction History
+st.markdown("---")
+st.header("📋 Prediction History")
+
+if st.session_state.prediction_history:
+
+    st.dataframe(
+        st.session_state.prediction_history,
+        use_container_width=True
+    )
+
+    if st.button("🗑️ Clear Prediction History"):
+        st.session_state.prediction_history = []
+        st.session_state.processed_images = set()
+        st.rerun()
+
+else:
+    st.info("No prediction history available yet.")
